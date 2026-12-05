@@ -1,10 +1,10 @@
-import { initializeApp } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js";
-import {
-  getDatabase,
-  ref,
-  onValue,
-  runTransaction,
-} from "https://www.gstatic.com/firebasejs/12.19.0/firebase-database.js";
+const VALID_LOCATION_IDS = new Set(["library", "cafeteria", "admin"]);
+
+export const DEFAULT_QUEUES = {
+  library: { count: 4, avgServiceSeconds: 60 },
+  cafeteria: { count: 14, avgServiceSeconds: 45 },
+  admin: { count: 9, avgServiceSeconds: 120 },
+};
 
 const firebaseConfig = {
   apiKey: "AIzaSyCXOiiJnxS7SOiqUjyxKagGRUzvW1Evct4",
@@ -16,26 +16,227 @@ const firebaseConfig = {
   appId: "1:62049305133:web:6ba9fce17f36e88480aea4",
 };
 
-const app = initializeApp(firebaseConfig);
-const database = getDatabase(app);
-const VALID_LOCATION_IDS = new Set(["library", "cafeteria", "admin"]);
+const FIREBASE_TIMEOUT_MS = 2800;
 
-export function subscribeToQueues(callback) {
+let activeTransport = "pending"; // "firebase" | "local" | "pending"
+let firebaseSdkPromise = null;
+let broadcastChannel = null;
+
+try {
+  if ("BroadcastChannel" in window) {
+    broadcastChannel = new BroadcastChannel("campusflow-queues");
+  }
+} catch {
+  broadcastChannel = null;
+}
+
+export function normalizeQueues(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const result = {};
+
+  for (const id of VALID_LOCATION_IDS) {
+    const defaults = DEFAULT_QUEUES[id];
+    const item = source[id] && typeof source[id] === "object" ? source[id] : {};
+
+    const rawCount = Number(item.count);
+    const count =
+      Number.isFinite(rawCount) && rawCount >= 0
+        ? Math.floor(rawCount)
+        : defaults.count;
+
+    const rawService = Number(item.avgServiceSeconds);
+    const avgServiceSeconds =
+      Number.isFinite(rawService) && rawService > 0
+        ? rawService
+        : defaults.avgServiceSeconds;
+
+    result[id] = {
+      count,
+      avgServiceSeconds,
+      updatedAt: item.updatedAt || Date.now(),
+    };
+  }
+
+  return result;
+}
+
+async function loadFirebaseSdk() {
+  if (!firebaseSdkPromise) {
+    firebaseSdkPromise = Promise.all([
+      import("https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js"),
+      import("https://www.gstatic.com/firebasejs/12.19.0/firebase-database.js"),
+    ]).then(([appMod, dbMod]) => {
+      const app = appMod.initializeApp(firebaseConfig);
+      const database = dbMod.getDatabase(app);
+      return { database, ...dbMod };
+    });
+  }
+  return firebaseSdkPromise;
+}
+
+function startLocalStream(onData, onStatus) {
+  activeTransport = "local";
+  let closed = false;
+  let eventSource = null;
+  let pollTimer = null;
+
+  const notify = (payload) => {
+    if (closed) return;
+    onData(normalizeQueues(payload));
+  };
+
+  const fetchSnapshot = async () => {
+    try {
+      const res = await fetch("/api/queues", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      onStatus?.({
+        mode: "local",
+        connected: true,
+        label: "Live sync · Campus server",
+      });
+      notify(data);
+    } catch (error) {
+      console.error("Local queue snapshot failed:", error);
+      onStatus?.({
+        mode: "offline",
+        connected: false,
+        label: "Reconnecting to server…",
+      });
+    }
+  };
+
+  fetchSnapshot();
+
+  if ("EventSource" in window) {
+    eventSource = new EventSource("/api/queues/stream");
+    eventSource.onmessage = (event) => {
+      try {
+        const parsed = JSON.parse(event.data);
+        onStatus?.({
+          mode: "local",
+          connected: true,
+          label: "Live sync · Campus server",
+        });
+        notify(parsed);
+      } catch (err) {
+        console.error("Failed to parse queue stream payload:", err);
+      }
+    };
+    eventSource.onerror = () => {
+      if (closed) return;
+      onStatus?.({
+        mode: "local",
+        connected: false,
+        label: "Reconnecting live stream…",
+      });
+    };
+  } else {
+    pollTimer = window.setInterval(fetchSnapshot, 4000);
+  }
+
+  const handleBroadcast = (event) => {
+    if (event?.data?.type === "queues" && event.data.payload) {
+      notify(event.data.payload);
+    }
+  };
+  broadcastChannel?.addEventListener("message", handleBroadcast);
+
+  return () => {
+    closed = true;
+    eventSource?.close();
+    if (pollTimer) window.clearInterval(pollTimer);
+    broadcastChannel?.removeEventListener("message", handleBroadcast);
+  };
+}
+
+export function subscribeToQueues(callback, onStatus) {
   if (typeof callback !== "function") {
     throw new TypeError("subscribeToQueues requires a callback function");
   }
 
-  const queuesRef = ref(database, "queues");
+  let unsubscribed = false;
+  let firebaseUnsub = null;
+  let localUnsub = null;
+  let fallbackTriggered = false;
+  let firebaseResponded = false;
 
-  return onValue(
-    queuesRef,
-    (snapshot) => {
-      callback(snapshot.val() || {});
-    },
-    (error) => {
-      console.error("Firebase queue listener failed:", error);
+  const activateLocalFallback = (reason) => {
+    if (unsubscribed || fallbackTriggered) return;
+    fallbackTriggered = true;
+    if (firebaseUnsub) {
+      try {
+        firebaseUnsub();
+      } catch {
+        // Ignore cleanup errors.
+      }
+      firebaseUnsub = null;
     }
-  );
+    if (reason) {
+      console.info(`CampusFlow queue sync switched to server stream (${reason}).`);
+    }
+    localUnsub = startLocalStream(callback, onStatus);
+  };
+
+  const timeoutId = window.setTimeout(() => {
+    if (!firebaseResponded) {
+      activateLocalFallback("Firebase connection timed out");
+    }
+  }, FIREBASE_TIMEOUT_MS);
+
+  loadFirebaseSdk()
+    .then(({ database, ref, onValue }) => {
+      if (unsubscribed || fallbackTriggered) return;
+
+      const queuesRef = ref(database, "queues");
+      firebaseUnsub = onValue(
+        queuesRef,
+        (snapshot) => {
+          if (unsubscribed || fallbackTriggered) return;
+          firebaseResponded = true;
+          window.clearTimeout(timeoutId);
+          activeTransport = "firebase";
+          onStatus?.({
+            mode: "firebase",
+            connected: true,
+            label: "Live sync · Firebase",
+          });
+          callback(normalizeQueues(snapshot.val()));
+        },
+        (error) => {
+          window.clearTimeout(timeoutId);
+          activateLocalFallback(error?.code || error?.message || "Firebase error");
+        }
+      );
+    })
+    .catch((error) => {
+      window.clearTimeout(timeoutId);
+      activateLocalFallback(error?.message || "Firebase SDK unavailable");
+    });
+
+  return () => {
+    unsubscribed = true;
+    window.clearTimeout(timeoutId);
+    firebaseUnsub?.();
+    localUnsub?.();
+  };
+}
+
+async function mutateLocal(locationId, payload) {
+  const response = await fetch(`/api/queues/${encodeURIComponent(locationId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => ({}));
+    throw new Error(errBody.error || `Server update failed (${response.status})`);
+  }
+
+  const data = await response.json();
+  broadcastChannel?.postMessage({ type: "queues", payload: data.queues });
+  return data.queues;
 }
 
 export async function changeQueue(locationId, delta) {
@@ -47,10 +248,111 @@ export async function changeQueue(locationId, delta) {
     throw new Error("Queue delta must be an integer");
   }
 
-  const countRef = ref(database, `queues/${locationId}/count`);
+  if (activeTransport === "firebase") {
+    try {
+      const { database, ref, runTransaction } = await loadFirebaseSdk();
+      const locRef = ref(database, `queues/${locationId}`);
+      const defaults = DEFAULT_QUEUES[locationId];
 
-  return runTransaction(countRef, (currentValue) => {
-    const currentCount = Number(currentValue ?? 0);
-    return Math.max(0, currentCount + delta);
+      await runTransaction(locRef, (current) => {
+        const prev = current && typeof current === "object" ? current : {};
+        const currentCount = Number.isFinite(Number(prev.count))
+          ? Number(prev.count)
+          : defaults.count;
+        const avgServiceSeconds =
+          Number.isFinite(Number(prev.avgServiceSeconds)) &&
+          Number(prev.avgServiceSeconds) > 0
+            ? Number(prev.avgServiceSeconds)
+            : defaults.avgServiceSeconds;
+
+        return {
+          ...prev,
+          count: Math.max(0, Math.floor(currentCount) + delta),
+          avgServiceSeconds,
+          updatedAt: Date.now(),
+        };
+      });
+      return;
+    } catch (error) {
+      console.warn("Firebase write failed, falling back to campus server:", error);
+      activeTransport = "local";
+    }
+  }
+
+  return mutateLocal(locationId, { delta });
+}
+
+export async function setQueue(locationId, { count, avgServiceSeconds } = {}) {
+  if (!VALID_LOCATION_IDS.has(locationId)) {
+    throw new Error(`Invalid locationId: ${locationId}`);
+  }
+
+  const payload = {};
+  if (count !== undefined) payload.count = Math.max(0, Math.floor(Number(count)));
+  if (avgServiceSeconds !== undefined) {
+    payload.avgServiceSeconds = Math.max(5, Math.round(Number(avgServiceSeconds)));
+  }
+
+  if (activeTransport === "firebase") {
+    try {
+      const { database, ref, runTransaction } = await loadFirebaseSdk();
+      const locRef = ref(database, `queues/${locationId}`);
+      const defaults = DEFAULT_QUEUES[locationId];
+
+      await runTransaction(locRef, (current) => {
+        const prev = current && typeof current === "object" ? current : {};
+        return {
+          ...prev,
+          count:
+            payload.count !== undefined
+              ? payload.count
+              : Number(prev.count ?? defaults.count),
+          avgServiceSeconds:
+            payload.avgServiceSeconds !== undefined
+              ? payload.avgServiceSeconds
+              : Number(prev.avgServiceSeconds ?? defaults.avgServiceSeconds),
+          updatedAt: Date.now(),
+        };
+      });
+      return;
+    } catch (error) {
+      console.warn("Firebase write failed, falling back to campus server:", error);
+      activeTransport = "local";
+    }
+  }
+
+  return mutateLocal(locationId, payload);
+}
+
+export async function applyPreset(presetName) {
+  const response = await fetch("/api/queues/preset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ preset: presetName }),
   });
+
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => ({}));
+    throw new Error(errBody.error || `Preset failed (${response.status})`);
+  }
+
+  const data = await response.json();
+
+  if (activeTransport === "firebase") {
+    try {
+      const { database, ref, set } = await loadFirebaseSdk();
+      await set(ref(database, "queues"), data.queues);
+      return data.queues;
+    } catch (error) {
+      console.warn("Firebase preset write failed, continuing with campus server:", error);
+      activeTransport = "local";
+    }
+  }
+
+  broadcastChannel?.postMessage({ type: "queues", payload: data.queues });
+  return data.queues;
+}
+
+export function getActiveTransport() {
+  return activeTransport;
 }
