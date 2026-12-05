@@ -1,4 +1,5 @@
 const VALID_LOCATION_IDS = new Set(["library", "cafeteria", "admin"]);
+const LOCAL_STORAGE_KEY = "campusflow-local-queues";
 
 export const DEFAULT_QUEUES = {
   library: { count: 4, avgServiceSeconds: 60 },
@@ -53,11 +54,40 @@ export function normalizeQueues(raw) {
     result[id] = {
       count,
       avgServiceSeconds,
-      updatedAt: item.updatedAt || Date.now(),
+      updatedAt: Number(item.updatedAt) || Date.now(),
     };
   }
 
   return result;
+}
+
+function readStoredQueues() {
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (!raw) return null;
+    return normalizeQueues(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredQueues(queues) {
+  try {
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(queues));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+function mergeNewerQueues(current, incoming) {
+  const base = normalizeQueues(current);
+  const next = normalizeQueues(incoming);
+  const merged = {};
+  for (const id of VALID_LOCATION_IDS) {
+    merged[id] =
+      (next[id].updatedAt || 0) >= (base[id].updatedAt || 0) ? next[id] : base[id];
+  }
+  return merged;
 }
 
 async function loadFirebaseSdk() {
@@ -79,13 +109,26 @@ function startLocalStream(onData, onStatus) {
   let closed = false;
   let eventSource = null;
   let pollTimer = null;
+  let sseErrors = 0;
 
-  const notify = (payload) => {
+  const notify = (payload, { persist = false } = {}) => {
     if (closed) return;
-    onData(normalizeQueues(payload));
+    const stored = readStoredQueues();
+    const merged = stored ? mergeNewerQueues(stored, payload) : normalizeQueues(payload);
+    if (persist) {
+      writeStoredQueues(merged);
+    }
+    onData(merged);
   };
 
+  // Emit locally cached state right away if present so UI updates instantaneously.
+  const cached = readStoredQueues();
+  if (cached) {
+    onData(cached);
+  }
+
   const fetchSnapshot = async () => {
+    if (closed) return;
     try {
       const res = await fetch("/api/queues", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -106,12 +149,22 @@ function startLocalStream(onData, onStatus) {
     }
   };
 
+  const ensurePolling = () => {
+    if (pollTimer || closed) return;
+    pollTimer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") {
+        fetchSnapshot();
+      }
+    }, 3500);
+  };
+
   fetchSnapshot();
 
   if ("EventSource" in window) {
     eventSource = new EventSource("/api/queues/stream");
     eventSource.onmessage = (event) => {
       try {
+        sseErrors = 0;
         const parsed = JSON.parse(event.data);
         onStatus?.({
           mode: "local",
@@ -125,28 +178,50 @@ function startLocalStream(onData, onStatus) {
     };
     eventSource.onerror = () => {
       if (closed) return;
-      onStatus?.({
-        mode: "local",
-        connected: false,
-        label: "Reconnecting live stream…",
-      });
+      sseErrors += 1;
+      // On stateless serverless hosts (e.g. Vercel), close SSE after transient error
+      // and switch cleanly to lightweight polling + cross-tab sync.
+      if (sseErrors >= 2) {
+        eventSource?.close();
+        eventSource = null;
+        ensurePolling();
+        onStatus?.({
+          mode: "local",
+          connected: true,
+          label: "Live sync · Campus server",
+        });
+      }
     };
   } else {
-    pollTimer = window.setInterval(fetchSnapshot, 4000);
+    ensurePolling();
   }
 
   const handleBroadcast = (event) => {
     if (event?.data?.type === "queues" && event.data.payload) {
-      notify(event.data.payload);
+      const normalized = normalizeQueues(event.data.payload);
+      writeStoredQueues(normalized);
+      onData(normalized);
     }
   };
   broadcastChannel?.addEventListener("message", handleBroadcast);
+
+  const handleStorage = (event) => {
+    if (event.key === LOCAL_STORAGE_KEY && event.newValue) {
+      try {
+        onData(normalizeQueues(JSON.parse(event.newValue)));
+      } catch {
+        // Ignore malformed storage values.
+      }
+    }
+  };
+  window.addEventListener("storage", handleStorage);
 
   return () => {
     closed = true;
     eventSource?.close();
     if (pollTimer) window.clearInterval(pollTimer);
     broadcastChannel?.removeEventListener("message", handleBroadcast);
+    window.removeEventListener("storage", handleStorage);
   };
 }
 
@@ -173,7 +248,7 @@ export function subscribeToQueues(callback, onStatus) {
       firebaseUnsub = null;
     }
     if (reason) {
-      console.info(`CampusFlow queue sync switched to server stream (${reason}).`);
+      console.info(`CampusFlow queue sync switched to server sync (${reason}).`);
     }
     localUnsub = startLocalStream(callback, onStatus);
   };
@@ -235,8 +310,10 @@ async function mutateLocal(locationId, payload) {
   }
 
   const data = await response.json();
-  broadcastChannel?.postMessage({ type: "queues", payload: data.queues });
-  return data.queues;
+  const normalized = normalizeQueues(data.queues);
+  writeStoredQueues(normalized);
+  broadcastChannel?.postMessage({ type: "queues", payload: normalized });
+  return normalized;
 }
 
 export async function changeQueue(locationId, delta) {
@@ -277,6 +354,16 @@ export async function changeQueue(locationId, delta) {
       console.warn("Firebase write failed, falling back to campus server:", error);
       activeTransport = "local";
     }
+  }
+
+  // Send computed count when cached state exists so stateless serverless instances stay consistent.
+  const cached = readStoredQueues();
+  if (cached && cached[locationId]) {
+    const nextCount = Math.max(0, cached[locationId].count + delta);
+    return mutateLocal(locationId, {
+      count: nextCount,
+      avgServiceSeconds: cached[locationId].avgServiceSeconds,
+    });
   }
 
   return mutateLocal(locationId, { delta });
@@ -337,20 +424,22 @@ export async function applyPreset(presetName) {
   }
 
   const data = await response.json();
+  const normalized = normalizeQueues(data.queues);
 
   if (activeTransport === "firebase") {
     try {
       const { database, ref, set } = await loadFirebaseSdk();
-      await set(ref(database, "queues"), data.queues);
-      return data.queues;
+      await set(ref(database, "queues"), normalized);
+      return normalized;
     } catch (error) {
       console.warn("Firebase preset write failed, continuing with campus server:", error);
       activeTransport = "local";
     }
   }
 
-  broadcastChannel?.postMessage({ type: "queues", payload: data.queues });
-  return data.queues;
+  writeStoredQueues(normalized);
+  broadcastChannel?.postMessage({ type: "queues", payload: normalized });
+  return normalized;
 }
 
 export function getActiveTransport() {

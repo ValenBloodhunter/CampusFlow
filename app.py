@@ -473,6 +473,16 @@ def apply_queue_preset():
 
 @app.route("/api/queues/stream")
 def stream_queues():
+    # Vercel Serverless Functions have short execution limits and do not support
+    # indefinite SSE loops. Return a single snapshot with retry hint on Vercel.
+    if os.getenv("VERCEL"):
+        snapshot = json.dumps(queue_store.snapshot())
+        return Response(
+            f"retry: 3000\ndata: {snapshot}\n\n",
+            mimetype="text/event-stream",
+            headers={"Cache-Control": "no-cache"},
+        )
+
     def event_stream():
         client_queue, initial_state = queue_store.subscribe()
         try:

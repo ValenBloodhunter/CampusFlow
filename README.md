@@ -27,7 +27,7 @@ CampusFlow monitors live campus queues and turns queue length, service pace, and
 - **Frontend:** HTML5, CSS3 (custom properties, Light/Dark theming), Vanilla ES Modules, Leaflet / Google Maps JS API
 - **Backend:** Python 3, Flask, Requests, python-dotenv, Server-Sent Events (SSE)
 - **Realtime & Routing:** Firebase Realtime Database (with Flask SSE fallback), Google Maps Routes API (with Haversine walking-route fallback)
-- **Deployment:** Vercel (`vercel.json`)
+- **Deployment:** Vercel (zero-config Flask with `public/` CDN static assets)
 
 ## Run Locally
 

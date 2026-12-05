@@ -225,3 +225,13 @@ def test_queue_mutations_presets_and_sse_stream(client):
     parsed = json.loads(first_chunk.removeprefix("data: ").strip())
     assert parsed["cafeteria"]["count"] == 28
     sse.close()
+
+
+def test_vercel_sse_returns_single_snapshot(client, monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    res = client.get("/api/queues/stream")
+    assert res.status_code == 200
+    assert res.mimetype == "text/event-stream"
+    body = res.get_data(as_text=True)
+    assert "retry: 3000" in body
+    assert "data: " in body
