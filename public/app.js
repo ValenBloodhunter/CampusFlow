@@ -151,6 +151,7 @@ function renderImmediateQueue(locationId, queue) {
 
 function renderRecommendation(locationId, data) {
   const card = document.querySelector(`.queue-card[data-location-id="${locationId}"]`);
+  const countEl = byId(`${locationId}-count`);
   const walkEl = byId(`${locationId}-walk`);
   const queueEl = byId(`${locationId}-queue`);
   const headlineEl = byId(`${locationId}-headline`);
@@ -158,6 +159,8 @@ function renderRecommendation(locationId, data) {
   const sourceEl = byId(`${locationId}-source`);
   const badgeEl = byId(`${locationId}-badge`);
 
+  const queue = latestQueues[locationId];
+  if (countEl && queue) countEl.textContent = String(queue.count);
   if (walkEl) walkEl.textContent = formatMinutes(data.walkMinutes);
   if (queueEl) queueEl.textContent = formatMinutes(data.queueWaitMinutes);
 

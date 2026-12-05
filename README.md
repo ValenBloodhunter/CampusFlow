@@ -16,7 +16,7 @@ CampusFlow monitors live campus queues and turns queue length, service pace, and
 ## Features
 
 - **Three Live Campus Services** — Central Library, Cafeteria, and Admin Office with real campus coordinates.
-- **Interactive Campus Route Map** — Dual-engine live map supporting Google Maps (when `GOOGLE_MAPS_BROWSER_KEY` is configured), automatic Leaflet + CartoDB maps out of the box, and an offline SVG schematic fallback. Includes live status pins, user location, walking route preview, and Light/Dark map themes.
+- **Interactive Campus Route Map** — Dual-engine live map supporting Google Maps (when `GOOGLE_MAPS_BROWSER_KEY` is configured), automatic Leaflet + OpenStreetMap tiles out of the box (no API key required), and an offline SVG schematic fallback. Includes live status pins, user location, walking route preview, and Light/Dark map themes.
 - **Resilient Realtime Sync** — Connects to Firebase Realtime Database first and automatically falls back to a live Flask Server-Sent Events (`/api/queues/stream`) stream if Firebase rules are restricted or offline.
 - **Smart Location Handling** — Resolves live browser GPS in parallel with queue loading, detects off-campus coordinates gracefully, and lets students toggle between Live GPS and Campus Center.
 - **Queue Control Panel (`/admin`)** — Live stepper controls (`-5`, `-1`, `+1`, `+5`, `Reset`), editable per-person service pace (`avgServiceSeconds`), one-click scenario presets (*Quiet campus*, *Typical day*, *Lunch rush*, *Exam peak*, *Clear all*), and live previews of what students see.
@@ -58,7 +58,7 @@ Open [http://127.0.0.1:5000](http://127.0.0.1:5000) for the student dashboard an
 See `.env.example`:
 
 - `GOOGLE_MAPS_API_KEY` *(optional)* — enables Google Maps Routes API for server-side walking duration and distance. Falls back to campus walking-distance estimation automatically when unset.
-- `GOOGLE_MAPS_BROWSER_KEY` *(optional)* — enables Google Maps for the interactive map widget. Falls back to Leaflet + OpenStreetMap/CARTO tiles automatically when unset.
+- `GOOGLE_MAPS_BROWSER_KEY` *(optional)* — enables Google Maps for the interactive map widget. Falls back to Leaflet + OpenStreetMap tiles automatically when unset.
 - `HOST`, `PORT`, `FLASK_DEBUG` *(optional)* — local server configuration.
 
 ## Tests

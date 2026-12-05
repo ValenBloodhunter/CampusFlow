@@ -2,7 +2,7 @@ const VALID_LOCATION_IDS = new Set(["library", "cafeteria", "admin"]);
 const LOCAL_STORAGE_KEY = "campusflow-local-queues";
 
 export const DEFAULT_QUEUES = {
-  library: { count: 4, avgServiceSeconds: 60 },
+  library: { count: 2, avgServiceSeconds: 60 },
   cafeteria: { count: 14, avgServiceSeconds: 45 },
   admin: { count: 9, avgServiceSeconds: 120 },
 };

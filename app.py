@@ -71,7 +71,7 @@ LOCATIONS = {
 
 QUEUE_PRESETS = {
     "default": {
-        "library": {"count": 4, "avgServiceSeconds": 60},
+        "library": {"count": 2, "avgServiceSeconds": 60},
         "cafeteria": {"count": 14, "avgServiceSeconds": 45},
         "admin": {"count": 9, "avgServiceSeconds": 120},
     },

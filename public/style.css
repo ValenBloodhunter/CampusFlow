@@ -338,6 +338,8 @@ input:focus-visible,
   gap: 6px;
   border-radius: 9px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
@@ -673,6 +675,10 @@ input:focus-visible,
 .leaflet-container {
   font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   background: var(--surface-subtle);
+}
+
+:root[data-theme="dark"] .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(82%);
 }
 
 .leaflet-control-zoom {

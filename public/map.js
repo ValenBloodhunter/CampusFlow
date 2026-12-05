@@ -31,10 +31,7 @@
 
   const LOCATION_IDS = ["library", "cafeteria", "admin"];
 
-  const TILE_URLS = {
-    light: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-    dark: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-  };
+  const OSM_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
   const GOOGLE_DARK_STYLES = [
     { elementType: "geometry", stylers: [{ color: "#121c2b" }] },
@@ -207,13 +204,11 @@
   function applyLeafletTiles() {
     if (!state.leafletMap) return;
     if (state.leafletTiles) {
-      state.leafletMap.removeLayer(state.leafletTiles);
+      return;
     }
-    const url = state.theme === "dark" ? TILE_URLS.dark : TILE_URLS.light;
-    state.leafletTiles = window.L.tileLayer(url, {
+    state.leafletTiles = window.L.tileLayer(OSM_TILE_URL, {
       maxZoom: 19,
-      subdomains: "abcd",
-      attribution: "&copy; OpenStreetMap &copy; CARTO",
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
     }).addTo(state.leafletMap);
   }
 
